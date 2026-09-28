@@ -82,38 +82,84 @@ import pickle
 import sys
 
 import numpy as np
+
+# Qt binding: try PyQt5 first (what this app was originally built and
+# tested against), fall back to PySide6 -- needed on platforms where
+# PyQt5 has no precompiled wheel (e.g. Windows on ARM64, where building
+# it from source requires a full Qt/qmake toolchain that isn't a
+# reasonable ask). No custom Qt signals are used anywhere in this file
+# and every dialog uses .exec() (not the PyQt5-only .exec() alias), so
+# the two bindings are interchangeable here.
+try:
+    import PyQt5  # noqa: F401
+    _QT_BINDING = "PyQt5"
+except ImportError:
+    _QT_BINDING = "PySide6"
+
 import matplotlib
-matplotlib.use("Qt5Agg")
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT
+if _QT_BINDING == "PyQt5":
+    matplotlib.use("Qt5Agg")
+    from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT
+else:
+    matplotlib.use("QtAgg")
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from matplotlib.widgets import LassoSelector, RectangleSelector
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QComboBox,
-    QDialog,
-    QDialogButtonBox,
-    QFileDialog,
-    QGroupBox,
-    QHBoxLayout,
-    QInputDialog,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QMainWindow,
-    QMessageBox,
-    QPlainTextEdit,
-    QProgressBar,
-    QPushButton,
-    QRadioButton,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
-    QVBoxLayout,
-    QWidget,
-)
+if _QT_BINDING == "PyQt5":
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import (
+        QAbstractItemView,
+        QApplication,
+        QComboBox,
+        QDialog,
+        QDialogButtonBox,
+        QFileDialog,
+        QGroupBox,
+        QHBoxLayout,
+        QInputDialog,
+        QLabel,
+        QListWidget,
+        QListWidgetItem,
+        QMainWindow,
+        QMessageBox,
+        QPlainTextEdit,
+        QProgressBar,
+        QPushButton,
+        QRadioButton,
+        QTableWidget,
+        QTableWidgetItem,
+        QTabWidget,
+        QVBoxLayout,
+        QWidget,
+    )
+else:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import (
+        QAbstractItemView,
+        QApplication,
+        QComboBox,
+        QDialog,
+        QDialogButtonBox,
+        QFileDialog,
+        QGroupBox,
+        QHBoxLayout,
+        QInputDialog,
+        QLabel,
+        QListWidget,
+        QListWidgetItem,
+        QMainWindow,
+        QMessageBox,
+        QPlainTextEdit,
+        QProgressBar,
+        QPushButton,
+        QRadioButton,
+        QTableWidget,
+        QTableWidgetItem,
+        QTabWidget,
+        QVBoxLayout,
+        QWidget,
+    )
 
 import core
 import spiral_analysis
@@ -161,26 +207,33 @@ class SelectFilesDialog(QDialog):
         select_help_label.setWordWrap(True)
         layout.addWidget(select_help_label)
 
+        # The checked state is drawn as a text marker (checked/unchecked
+        # box glyph) and tracked in item data, instead of using Qt's
+        # native item checkboxes. On some macOS versions with Qt 5 the
+        # native indicators stop painting for every row but the first,
+        # which leaves you unable to see what's selected. Clicking
+        # anywhere on a row toggles it.
         self.list_widget = QListWidget()
         for name in filenames:
-            item = QListWidgetItem(name)
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked)
+            item = QListWidgetItem()
+            item.setData(Qt.UserRole, name)        # the real filename
+            item.setData(Qt.UserRole + 1, True)    # checked?
             self.list_widget.addItem(item)
+            self._refresh_item(item)
+        self.list_widget.itemClicked.connect(self._toggle_item)
         layout.addWidget(self.list_widget)
 
         btn_row = QHBoxLayout()
         self.btn_all = QPushButton("Select All")
         self.btn_none = QPushButton("Select None")
-        self.btn_all.clicked.connect(lambda: self._set_all(Qt.Checked))
-        self.btn_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+        self.btn_all.clicked.connect(lambda: self._set_all(True))
+        self.btn_none.clicked.connect(lambda: self._set_all(False))
         btn_row.addWidget(self.btn_all)
         btn_row.addWidget(self.btn_none)
         layout.addLayout(btn_row)
 
         self.count_label = QLabel()
         layout.addWidget(self.count_label)
-        self.list_widget.itemChanged.connect(self._update_count)
         self._update_count()
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -189,14 +242,30 @@ class SelectFilesDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _set_all(self, state):
+    @staticmethod
+    def _is_checked(item):
+        return bool(item.data(Qt.UserRole + 1))
+
+    def _refresh_item(self, item):
+        marker = "\u2611" if self._is_checked(item) else "\u2610"
+        item.setText(f"{marker}  {item.data(Qt.UserRole)}")
+
+    def _toggle_item(self, item):
+        item.setData(Qt.UserRole + 1, not self._is_checked(item))
+        self._refresh_item(item)
+        self._update_count()
+
+    def _set_all(self, checked):
         for i in range(self.list_widget.count()):
-            self.list_widget.item(i).setCheckState(state)
+            item = self.list_widget.item(i)
+            item.setData(Qt.UserRole + 1, checked)
+            self._refresh_item(item)
+        self._update_count()
 
     def _update_count(self, *_):
         n = sum(
             1 for i in range(self.list_widget.count())
-            if self.list_widget.item(i).checkState() == Qt.Checked
+            if self._is_checked(self.list_widget.item(i))
         )
         self.count_label.setText(f"{n} of {self.list_widget.count()} selected")
 
@@ -209,9 +278,9 @@ class SelectFilesDialog(QDialog):
 
     def selected_filenames(self):
         return [
-            self.list_widget.item(i).text()
+            self.list_widget.item(i).data(Qt.UserRole)
             for i in range(self.list_widget.count())
-            if self.list_widget.item(i).checkState() == Qt.Checked
+            if self._is_checked(self.list_widget.item(i))
         ]
 
 
@@ -1102,7 +1171,7 @@ class MainWindow(QMainWindow):
         load_btn = msg_box.addButton("Load Previous", QMessageBox.YesRole)
         msg_box.addButton("Start New Analysis", QMessageBox.NoRole)
         msg_box.setDefaultButton(load_btn)
-        msg_box.exec_()
+        msg_box.exec()
         if msg_box.clickedButton() != load_btn:
             return
 
@@ -1316,7 +1385,7 @@ class MainWindow(QMainWindow):
         if result is None:
             return
         dlg = UnraveledSpiralDialog(self, name, result)
-        dlg.exec_()
+        dlg.exec()
 
     def _show_spiral_image_dialog(self):
         name = self._selected_patient_name
@@ -1326,7 +1395,7 @@ class MainWindow(QMainWindow):
         if result is None:
             return
         dlg = SpiralImageDialog(self, name, result)
-        dlg.exec_()
+        dlg.exec()
 
     def _headline_value(self, result):
         """The single summary number for a patient's analysis: the
@@ -1571,7 +1640,7 @@ class MainWindow(QMainWindow):
             view_edit_btn = msg_box.addButton("View/Edit", QMessageBox.YesRole)
             start_over_btn = msg_box.addButton("Start Over", QMessageBox.NoRole)
             msg_box.setDefaultButton(view_edit_btn)
-            msg_box.exec_()
+            msg_box.exec()
             if msg_box.clickedButton() == view_edit_btn:
                 with open(final_path, "rb") as f:
                     self.state = pickle.load(f)
@@ -1609,12 +1678,12 @@ class MainWindow(QMainWindow):
 
         if not resumed:
             select_dlg = SelectFilesDialog(self, basenames)
-            if select_dlg.exec_() != QDialog.Accepted:
+            if select_dlg.exec() != QDialog.Accepted:
                 return
             chosen = select_dlg.selected_filenames()
 
             reorder_dlg = ReorderDialog(self, chosen)
-            if reorder_dlg.exec_() != QDialog.Accepted:
+            if reorder_dlg.exec() != QDialog.Accepted:
                 return
             ordered_basenames = reorder_dlg.ordered_filenames()
 
@@ -2362,7 +2431,7 @@ class MainWindow(QMainWindow):
         dlg = ManualClassifyDialog(
             self, self.segments, self.labels, self.mask_skel, self.crossing_points_thick
         )
-        dlg.exec_()
+        dlg.exec()
         self._preserve_view = True
         self._redraw()
 
@@ -2376,7 +2445,7 @@ class MainWindow(QMainWindow):
         labels_backup = self.labels.copy()
 
         dlg = SplitSegmentDialog(self)
-        result = dlg.exec_()
+        result = dlg.exec()
 
         if result != QDialog.Accepted:
             self.segments = segments_backup
@@ -2481,7 +2550,7 @@ def main():
     app = QApplication(sys.argv)
     win = MainWindow()
     win.show()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":
